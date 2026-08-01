@@ -83,7 +83,60 @@ if (windowStatus == "nationalForecast") {
   })
 }
 
-  
+
+//the network crawl lives on a third party host, so it must never be able to hold
+//up startup. one attempt, timed out. null means "could not load it".
+async function fetchNetworkCrawl() {
+  try {
+    const data = await $.ajax({
+      url: "https://mistwx.com/crawlnetwork.json",
+      dataType: "json",
+      timeout: 5000
+    })
+    const crawl = data.crawls.scanv2
+    //an empty or malformed payload is a failure, not something to put on screen
+    return (Array.isArray(crawl) && crawl.length > 0) ? crawl : null
+  } catch (error) {
+    return null
+  }
+}
+
+//after a failed first attempt the sim runs a blank crawl, but keeps trying in
+//the background so the real crawl appears if the host comes back. adCrawl()
+//re-reads adMessage on every slide, so assigning it is all that is needed.
+var networkCrawlRetrying = false
+function retryNetworkCrawl() {
+  if (networkCrawlRetrying) return
+  networkCrawlRetrying = true
+
+  var delay = 30000
+  async function attempt() {
+    const crawl = await fetchNetworkCrawl()
+    if (crawl) {
+      systemSettings.appearanceSettings.adMessage = crawl
+      //start the recovered crawl from its first message
+      crawlIndex = 0
+      networkCrawlRetrying = false
+      console.log("network crawl recovered")
+      return
+    }
+    delay = Math.min(delay * 2, 300000)
+    setTimeout(attempt, delay)
+  }
+  setTimeout(attempt, delay)
+}
+
+async function loadNetworkCrawl() {
+  const crawl = await fetchNetworkCrawl()
+  if (crawl) return crawl
+
+  console.error("could not load the network crawl, running a blank crawl and retrying in the background")
+  retryNetworkCrawl()
+  //crawl.js reads adMessage[crawlIndex] and adMessage.length, so this has to
+  //stay a non empty array of strings
+  return [""]
+}
+
 async function startSystem() {
   //start spinning
   $("#startup").fadeIn(0);
@@ -141,7 +194,19 @@ requestAnimationFrame(animate);
     audioPlayer.initializeAudio()
     audioPlayer.startPlaying(audioPlayer.playlist, true);
 
-    await locationJS()
+    //a failure here must not abort startSystem, or the boot screen never clears.
+    //the other boot calls each set a degraded state their slides know how to
+    //render. location has no such flag, and slides.js puts systemLocation and
+    //mainCity.locationName straight into .text(), so leave them renderable
+    //rather than blank -- "No Report" is what the sim already shows elsewhere
+    //for missing data. a configured name is kept if there is one.
+    try {
+      await locationJS()
+    } catch (error) {
+      console.error(error)
+      systemSettings.mainCity.locationName = systemSettings.mainCity.locationName || "No Report"
+      systemSettings.systemLocation = systemSettings.systemLocation || systemSettings.mainCity.locationName
+    }
 
     setBackground()
     setWInterLegend()
@@ -168,8 +233,7 @@ requestAnimationFrame(animate);
     seticonConfiguration(systemSettings.appearanceSettings.iconSet)
 
     if (systemSettings.appearanceSettings.adMessage[0] == "network") {
-      const data = await $.getJSON("https://mistwx.com/crawlnetwork.json")
-      systemSettings.appearanceSettings.adMessage = data.crawls.scanv2
+      systemSettings.appearanceSettings.adMessage = await loadNetworkCrawl()
     }
 
     if (traf_key == "nada" || traf_key == "") {
@@ -290,8 +354,8 @@ function jsonFuncs() {
       map_key = systemSettings.apiKeys.map_key
       traf_key = systemSettings.apiKeys.traf_key
       if (systemSettings.appearanceSettings.adMessage[0] == "network") {
-        $.getJSON("https://mistwx.com/crawlnetwork.json", function(data) {
-          systemSettings.appearanceSettings.adMessage = data.crawls.scanv2
+        loadNetworkCrawl().then(function(crawl) {
+          systemSettings.appearanceSettings.adMessage = crawl
         })
       }
       $('.json-valid').fadeIn(0)
