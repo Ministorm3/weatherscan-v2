@@ -5,7 +5,7 @@ name: Deploy demo to GitHub Pages
 
 on:
   push:
-    branches: [pages-demo]
+    branches: [custom]
   workflow_dispatch:
 
 permissions:
